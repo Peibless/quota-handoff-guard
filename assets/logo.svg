@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Quota Handoff Guard Logo">
+  <defs>
+    <linearGradient id="shieldBg" x1="14%" y1="10%" x2="86%" y2="92%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="accentArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="62%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EF4444"/>
+    </linearGradient>
+  </defs>
+  <!-- ~10% empty margin around a balanced square silhouette -->
+  <path d="M64 14 L106 28 V62 C106 88 88 106 64 114 C40 106 22 88 22 62 V28 Z"
+        fill="url(#shieldBg)" stroke="#38BDF8" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Quota gauge arc -->
+  <path d="M38 72 A26 26 0 1 1 90 72"
+        fill="none" stroke="#334155" stroke-width="7" stroke-linecap="round"/>
+  <path d="M38 72 A26 26 0 0 1 88 61"
+        fill="none" stroke="url(#accentArc)" stroke-width="7" stroke-linecap="round"/>
+  <!-- Pause bars inside gauge -->
+  <rect x="53" y="54" width="7" height="22" rx="2.5" fill="#F8FAFC"/>
+  <rect x="68" y="54" width="7" height="22" rx="2.5" fill="#F8FAFC"/>
+  <!-- Handoff forward arrow at bottom -->
+  <path d="M46 91 H76 M70 84 L79 91 L70 98"
+        fill="none" stroke="#38BDF8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
