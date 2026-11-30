@@ -35,6 +35,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "antigravity_watch_agents": ["antigravity"],
     "codex_watch_agents": ["codex"],
     "claude_watch_agents": ["claude"],
+    "pause_mode": "once",              # "once" (trigger once per breach window, no repeated output) | "strict"
     "strict_pretool_block": True,
 }
 

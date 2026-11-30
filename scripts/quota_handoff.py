@@ -177,6 +177,9 @@ def cmd_config(args: argparse.Namespace) -> int:
         agents = [a.strip().lower() for a in args.watch_agents.split(",") if a.strip()]
         cfg["antigravity_watch_agents"] = agents
         changed = True
+    if args.pause_mode is not None:
+        cfg["pause_mode"] = args.pause_mode
+        changed = True
     if changed:
         core.save_config(cfg)
     print(json.dumps(cfg, ensure_ascii=False, indent=2))
@@ -231,6 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--5h-threshold", dest="five_hour_threshold", type=float, default=None)
     p_cfg.add_argument("--weekly-threshold", dest="weekly_threshold", type=float, default=None)
     p_cfg.add_argument("--watch-agents", default=None, help="Comma-separated agents checked by Antigravity hook")
+    p_cfg.add_argument("--pause-mode", choices=("once", "strict"), default=None, help="once (default) or strict")
     p_cfg.add_argument("--show", action="store_true")
     p_cfg.set_defaults(func=cmd_config)
 

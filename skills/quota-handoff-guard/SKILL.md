@@ -64,11 +64,14 @@ Only run when the user explicitly requests to continue despite low quota:
 python <script_dir>/quota_handoff.py resume --minutes 30
 ```
 
-### 6. View or Customize Thresholds
+### 6. View or Customize Thresholds & Trigger Mode
+
+Default `pause_mode` is `once`: **triggers strictly once per breach window** (pauses the active turn, generates `HANDOFF_QUOTA_*.md` once, outputs one concise notice, and never floods or occupies the window afterward). Switch to `strict` only if you want persistent blocking until reset or `resume`:
 
 ```bash
 python <script_dir>/quota_handoff.py config --show
 python <script_dir>/quota_handoff.py config --5h-threshold 10 --weekly-threshold 5
+python <script_dir>/quota_handoff.py config --pause-mode once   # or strict
 ```
 
 ## Handoff Completion Checklist

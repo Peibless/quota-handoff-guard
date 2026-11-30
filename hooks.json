@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python scripts/agy_hook.py",
+        "command": "python scripts/agy_hook.py --event PreInvocation",
         "timeout": 15
       }
     ],
@@ -13,7 +13,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/agy_hook.py",
+            "command": "python scripts/agy_hook.py --event PreToolUse",
             "timeout": 15
           }
         ]

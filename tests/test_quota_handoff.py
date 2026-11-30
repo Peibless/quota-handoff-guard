@@ -93,7 +93,6 @@ class QuotaCoreUnitTests(unittest.TestCase):
                         },
                     },
                 },
-                # Trailing null placeholder must be ignored!
                 {
                     "type": "event_msg",
                     "payload": {
@@ -115,7 +114,6 @@ class QuotaCoreUnitTests(unittest.TestCase):
             self.assertEqual(q.weekly.remaining_pct, 60.0)
             self.assertTrue(core.evaluate_quota(q).triggered)
 
-            # Advance time past 5h reset -> 5h becomes 100% remaining, no longer triggered.
             q_after = core.read_codex_quota(str(tmp), now_ts=now + 4000)
             self.assertEqual(q_after.five_hour.remaining_pct, 100.0)
             self.assertTrue(q_after.five_hour.reset_expired)
@@ -164,7 +162,6 @@ class EndToEndHookAndCLITests(unittest.TestCase):
 
         self.env = os.environ.copy()
         self.env["QUOTA_HANDOFF_DATA"] = str(self.data_dir)
-        # Point codex_sessions_dir to empty isolated dir by default so host machine data never interferes.
         core.save_config(
             {**core.DEFAULT_CONFIG, "codex_sessions_dir": str(self.codex_dir)},
             data_dir=self.data_dir,
@@ -174,30 +171,32 @@ class EndToEndHookAndCLITests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run_py(self, script: Path, args=None, stdin_obj=None):
-        stdin_text = json.dumps(stdin_obj) if stdin_obj is not None else None
-        return subprocess.run(
+        stdin_bytes = json.dumps(stdin_obj, ensure_ascii=False).encode("utf-8") if stdin_obj is not None else None
+        proc = subprocess.run(
             [sys.executable, str(script), *(args or [])],
-            input=stdin_text,
+            input=stdin_bytes,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             env=self.env,
             cwd=str(REPO_ROOT),
             timeout=15,
         )
+        return subprocess.CompletedProcess(
+            proc.args,
+            proc.returncode,
+            stdout=proc.stdout.decode("utf-8", errors="replace"),
+            stderr=proc.stderr.decode("utf-8", errors="replace"),
+        )
 
-    def test_antigravity_hook_full_lifecycle(self):
+    def test_antigravity_trigger_once_default_lifecycle(self):
         hook = SCRIPTS_DIR / "agy_hook.py"
         cli = SCRIPTS_DIR / "quota_handoff.py"
 
         # 1. Healthy Antigravity + low Codex -> cross-agent isolation keeps Antigravity unpaused.
-        res = self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "65", "--weekly", "70"])
-        self.assertEqual(res.returncode, 0)
-        res_codex = self._run_py(cli, ["set", "--agent", "codex", "--5h", "5", "--weekly", "50"])
-        self.assertEqual(res_codex.returncode, 2)
+        self.assertEqual(self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "65", "--weekly", "70"]).returncode, 0)
+        self.assertEqual(self._run_py(cli, ["set", "--agent", "codex", "--5h", "5", "--weekly", "50"]).returncode, 2)
 
-        base_payload = {
-            "conversationId": "conv-e2e-1",
+        turn1 = {
+            "conversationId": "conv-once-1",
             "workspacePaths": [str(self.ws_dir)],
             "artifactDirectoryPath": str(self.art_dir),
             "modelName": "gemini-pro",
@@ -205,61 +204,45 @@ class EndToEndHookAndCLITests(unittest.TestCase):
             "cwd": str(self.ws_dir),
         }
 
-        r_pre_ok = self._run_py(hook, stdin_obj={**base_payload, "hookEventName": "PreInvocation"})
-        self.assertEqual(r_pre_ok.returncode, 0)
-        self.assertEqual(json.loads(r_pre_ok.stdout), {})
-
-        r_tool_ok = self._run_py(
-            hook,
-            stdin_obj={
-                **base_payload,
-                "hookEventName": "PreToolUse",
-                "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": str(self.ws_dir / "main.py")}},
-            },
+        self.assertEqual(json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn1, "hookEventName": "PreInvocation"}).stdout), {})
+        self.assertEqual(
+            json.loads(
+                self._run_py(
+                    hook,
+                    ["--event", "PreToolUse"],
+                    stdin_obj={
+                        **turn1,
+                        "hookEventName": "PreToolUse",
+                        "toolCall": {
+                            "id": "t-utf8",
+                            "name": "write_file",
+                            "args": {"Path": str(self.ws_dir / "cn.md"), "Content": "中文测试—不刷屏—仅触发一次✅"},
+                        },
+                    },
+                ).stdout
+            ),
+            {"decision": "allow"},
         )
-        self.assertEqual(json.loads(r_tool_ok.stdout), {"decision": "allow"})
 
-        # 2. Drop Antigravity 5h to 10.0% (boundary breach) -> PreInvocation pauses & generates report.
-        res_low = self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "10", "--weekly", "45"])
-        self.assertEqual(res_low.returncode, 2)
-
-        r_pre_low = self._run_py(hook, stdin_obj={**base_payload, "hookEventName": "PreInvocation"})
-        self.assertEqual(r_pre_low.returncode, 0)
-        out_low = json.loads(r_pre_low.stdout)
-        self.assertIn("injectSteps", out_low)
-        sys_step = out_low["injectSteps"][0]["systemMessage"]
-        self.assertIn("[QUOTA GUARD TRIGGERED]", sys_step["systemMessage"])
-        self.assertIn("user_markdown", sys_step["metadata"])
+        # 2. Drop Antigravity 5h to 10.0% -> Turn 1 PreInvocation triggers ONCE and creates report.
+        self.assertEqual(self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "10", "--weekly", "45"]).returncode, 2)
+        r_pre_1 = self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn1, "hookEventName": "PreInvocation"})
+        out_1 = json.loads(r_pre_1.stdout)
+        self.assertIn("injectSteps", out_1)
+        self.assertIn("[QUOTA GUARD TRIGGERED]", out_1["injectSteps"][0]["systemMessage"]["systemMessage"])
 
         reports = [p for p in self.ws_dir.glob("HANDOFF_QUOTA_*.md") if p.name != "HANDOFF_QUOTA_LATEST.md"]
         self.assertEqual(len(reports), 1)
         self.assertTrue((self.ws_dir / "HANDOFF_QUOTA_LATEST.md").is_file())
         self.assertTrue((self.art_dir / reports[0].name).is_file())
 
-        # 3. Same-turn second PreInvocation -> silent {} and NO duplicate report.
-        r_pre_inner = self._run_py(hook, stdin_obj={**base_payload, "hookEventName": "PreInvocation"})
-        self.assertEqual(json.loads(r_pre_inner.stdout), {})
-        reports_after = [p for p in self.ws_dir.glob("HANDOFF_QUOTA_*.md") if p.name != "HANDOFF_QUOTA_LATEST.md"]
-        self.assertEqual(len(reports_after), 1)
-
-        # 4. New user prompt while still paused -> concise reminder, still NO duplicate report.
-        r_pre_new_msg = self._run_py(
-            hook,
-            stdin_obj={**base_payload, "hookEventName": "PreInvocation", "lastUserInput": "Continue coding"},
-        )
-        out_new = json.loads(r_pre_new_msg.stdout)
-        self.assertIn("[QUOTA GUARD STILL PAUSED]", out_new["injectSteps"][0]["systemMessage"]["systemMessage"])
-        self.assertEqual(
-            len([p for p in self.ws_dir.glob("HANDOFF_QUOTA_*.md") if p.name != "HANDOFF_QUOTA_LATEST.md"]),
-            1,
-        )
-
-        # 5. PreToolUse enforcement while paused.
-        def call_tool(name, args):
+        # 3. During Turn 1: mutating business code is paused; editing HANDOFF or quota_handoff.py is allowed.
+        def call_tool(payload_base, name, args):
             r = self._run_py(
                 hook,
+                ["--event", "PreToolUse"],
                 stdin_obj={
-                    **base_payload,
+                    **payload_base,
                     "hookEventName": "PreToolUse",
                     "toolCall": {"id": "tc", "name": name, "args": args},
                 },
@@ -267,64 +250,96 @@ class EndToEndHookAndCLITests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             return json.loads(r.stdout)
 
-        # Blocked: normal edits & commands & chained command injection.
-        self.assertEqual(call_tool("edit_file", {"Path": str(self.ws_dir / "main.py")})["decision"], "deny")
-        self.assertEqual(call_tool("write_file", {"Path": str(self.ws_dir / "other.py")})["decision"], "deny")
-        self.assertEqual(call_tool("run_command", {"CommandLine": "pytest -q"})["decision"], "deny")
+        self.assertEqual(call_tool(turn1, "edit_file", {"Path": str(self.ws_dir / "main.py")})["decision"], "deny")
+        self.assertEqual(call_tool(turn1, "run_command", {"CommandLine": "pytest -q"})["decision"], "deny")
         self.assertEqual(
-            call_tool("run_command", {"CommandLine": "python scripts/quota_handoff.py status && whoami"})["decision"],
+            call_tool(turn1, "run_command", {"CommandLine": "python scripts/quota_handoff.py status && whoami"})["decision"],
             "deny",
         )
-
-        # Allowed: enriching HANDOFF report, artifact files, and clean quota_handoff.py control commands.
-        self.assertEqual(call_tool("write_file", {"Path": str(reports[0])})["decision"], "allow")
-        self.assertEqual(call_tool("edit_file", {"Path": str(self.art_dir / "notes.md")})["decision"], "allow")
+        self.assertEqual(call_tool(turn1, "write_file", {"Path": str(reports[0])})["decision"], "allow")
+        self.assertEqual(call_tool(turn1, "edit_file", {"Path": str(self.art_dir / "notes.md")})["decision"], "allow")
         self.assertEqual(
-            call_tool("run_command", {"CommandLine": "python scripts/quota_handoff.py resume --minutes 30"})["decision"],
+            call_tool(turn1, "run_command", {"CommandLine": "python scripts/quota_handoff.py status"})["decision"],
             "allow",
         )
 
-        # 6. Temporary resume bypass unblocks edit_file.
-        res_resume = self._run_py(cli, ["resume", "--session", "conv-e2e-1", "--minutes", "15"])
-        self.assertEqual(res_resume.returncode, 0)
-        self.assertEqual(call_tool("edit_file", {"Path": str(self.ws_dir / "main.py")})["decision"], "allow")
-        r_pre_resumed = self._run_py(hook, stdin_obj={**base_payload, "hookEventName": "PreInvocation"})
-        self.assertEqual(json.loads(r_pre_resumed.stdout), {})
+        # 4. Inner loop of Turn 1 stays silent (no repeated banners or duplicate reports).
+        self.assertEqual(json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn1, "hookEventName": "PreInvocation"}).stdout), {})
 
-        # 7. Quota recovery on a fresh session clears paused state cleanly without resume.
-        conv2 = {**base_payload, "conversationId": "conv-e2e-2"}
-        r2_low = self._run_py(hook, stdin_obj={**conv2, "hookEventName": "PreInvocation"})
-        self.assertIn("injectSteps", json.loads(r2_low.stdout))
+        # 5. Turn 2 (new user prompt in same breach window): default "once" mode stays COMPLETELY silent
+        #    and does NOT keep occupying the window or blocking edits!
+        turn2 = {**turn1, "lastUserInput": "Just tweak one line"}
+        self.assertEqual(json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn2, "hookEventName": "PreInvocation"}).stdout), {})
+        self.assertEqual(call_tool(turn2, "edit_file", {"Path": str(self.ws_dir / "main.py")})["decision"], "allow")
+        self.assertEqual(
+            len([p for p in self.ws_dir.glob("HANDOFF_QUOTA_*.md") if p.name != "HANDOFF_QUOTA_LATEST.md"]),
+            1,
+        )
+
+        # 6. After quota resets above threshold, a subsequent breach in a future cycle triggers once again.
         self.assertEqual(self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "85", "--weekly", "75"]).returncode, 0)
-        r2_rec = self._run_py(hook, stdin_obj={**conv2, "hookEventName": "PreInvocation"})
-        self.assertEqual(json.loads(r2_rec.stdout), {})
-        r2_tool = self._run_py(
+        self.assertEqual(json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn2, "hookEventName": "PreInvocation"}).stdout), {})
+        self.assertEqual(self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "8", "--weekly", "70"]).returncode, 2)
+        turn3 = {**turn1, "lastUserInput": "Start next task"}
+        out_3 = json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn3, "hookEventName": "PreInvocation"}).stdout)
+        self.assertIn("injectSteps", out_3)
+
+    def test_antigravity_strict_mode_and_resume(self):
+        hook = SCRIPTS_DIR / "agy_hook.py"
+        cli = SCRIPTS_DIR / "quota_handoff.py"
+
+        self.assertEqual(self._run_py(cli, ["config", "--pause-mode", "strict"]).returncode, 0)
+        self.assertEqual(self._run_py(cli, ["set", "--agent", "antigravity", "--5h", "9", "--weekly", "50"]).returncode, 2)
+
+        turn1 = {
+            "conversationId": "conv-strict-1",
+            "workspacePaths": [str(self.ws_dir)],
+            "artifactDirectoryPath": str(self.art_dir),
+            "lastUserInput": "Turn 1",
+            "cwd": str(self.ws_dir),
+        }
+        out1 = json.loads(self._run_py(hook, ["--event", "PreInvocation"], stdin_obj={**turn1, "hookEventName": "PreInvocation"}).stdout)
+        self.assertIn("injectSteps", out1)
+
+        # In strict mode, Turn 2 stays blocked until resume.
+        turn2 = {**turn1, "lastUserInput": "Turn 2"}
+        r_tool = self._run_py(
             hook,
+            ["--event", "PreToolUse"],
             stdin_obj={
-                **conv2,
+                **turn2,
                 "hookEventName": "PreToolUse",
-                "toolCall": {"id": "t9", "name": "edit_file", "args": {"Path": str(self.ws_dir / "main.py")}},
+                "toolCall": {"id": "t2", "name": "edit_file", "args": {"Path": str(self.ws_dir / "main.py")}},
             },
         )
-        self.assertEqual(json.loads(r2_tool.stdout), {"decision": "allow"})
+        self.assertEqual(json.loads(r_tool.stdout)["decision"], "deny")
 
-    def test_agy_hook_malformed_stdin_fails_open(self):
+        self.assertEqual(self._run_py(cli, ["resume", "--session", "conv-strict-1", "--minutes", "15"]).returncode, 0)
+        r_tool_after = self._run_py(
+            hook,
+            ["--event", "PreToolUse"],
+            stdin_obj={
+                **turn2,
+                "hookEventName": "PreToolUse",
+                "toolCall": {"id": "t3", "name": "edit_file", "args": {"Path": str(self.ws_dir / "main.py")}},
+            },
+        )
+        self.assertEqual(json.loads(r_tool_after.stdout)["decision"], "allow")
+
+    def test_agy_hook_malformed_stdin_fails_open_with_event_flag(self):
         proc = subprocess.run(
-            ["cmd", "/c", "python scripts/agy_hook.py"],
-            input="{not-valid-json",
+            ["cmd", "/c", "python scripts/agy_hook.py --event PreToolUse"],
+            input=b"\xff\xfe{not-valid-json",
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             env=self.env,
             cwd=str(REPO_ROOT),
             timeout=15,
         )
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(json.loads(proc.stdout), {})
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {"decision": "allow"})
 
-    def test_claude_hook_statusline_and_pretool(self):
+    def test_claude_hook_trigger_once(self):
         chook = SCRIPTS_DIR / "claude_hook.py"
-        # Feed 92% used on 5h (= 8% remaining) -> breaches <= 10%.
         sl_payload = {
             "session_id": "claude-sess-1",
             "cwd": str(self.ws_dir),
@@ -337,39 +352,47 @@ class EndToEndHookAndCLITests(unittest.TestCase):
         self.assertEqual(r_sl.returncode, 0)
         self.assertIn("[QUOTA PAUSE]", r_sl.stdout)
 
-        # PreToolUse denies Edit on normal code, allows Edit on HANDOFF file.
-        r_deny = self._run_py(
-            chook,
-            ["--mode", "pretool"],
-            stdin_obj={
-                "session_id": "claude-sess-1",
-                "cwd": str(self.ws_dir),
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(self.ws_dir / "main.py")},
-            },
-        )
-        out_deny = json.loads(r_deny.stdout)
+        # First non-handoff Edit triggers deny ONCE.
+        edit_payload = {
+            "session_id": "claude-sess-1",
+            "cwd": str(self.ws_dir),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.ws_dir / "main.py")},
+        }
+        out_deny = json.loads(self._run_py(chook, ["--mode", "pretool"], stdin_obj=edit_payload).stdout)
         self.assertEqual(out_deny["hookSpecificOutput"]["permissionDecision"], "deny")
 
-        r_allow = self._run_py(
-            chook,
-            ["--mode", "pretool"],
-            stdin_obj={
-                "session_id": "claude-sess-1",
-                "cwd": str(self.ws_dir),
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(self.ws_dir / "HANDOFF_QUOTA_LATEST.md")},
-            },
-        )
-        self.assertEqual(json.loads(r_allow.stdout), {})
+        # Subsequent call in default "once" mode stays silent ({}) instead of spamming denials.
+        out_second = json.loads(self._run_py(chook, ["--mode", "pretool"], stdin_obj=edit_payload).stdout)
+        self.assertEqual(out_second, {})
 
-    def test_cli_check_and_codex_watch_once(self):
-        cli = SCRIPTS_DIR / "quota_handoff.py"
+    def test_codex_watch_silent_when_healthy_and_trigger_once(self):
         watch = SCRIPTS_DIR / "codex_watch.py"
-
-        # Seed a breached Codex JSONL (weekly 96% used -> 4% remaining < 5%).
         now = time.time()
-        f = self.codex_dir / "rollout-low.jsonl"
+        f = self.codex_dir / "rollout-watch.jsonl"
+
+        # Healthy -> silent (zero stdout spam) and exit 0.
+        f.write_text(
+            json.dumps(
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "rate_limits": {
+                            "limit_id": "codex",
+                            "primary": {"used_percent": 20.0, "window_minutes": 300, "resets_at": now + 3600},
+                            "secondary": {"used_percent": 30.0, "window_minutes": 10080, "resets_at": now + 86400},
+                        }
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        r_ok = self._run_py(watch, ["--once", "--workspace", str(self.ws_dir), "--sessions-dir", str(self.codex_dir)])
+        self.assertEqual(r_ok.returncode, 0)
+        self.assertEqual(r_ok.stdout.strip(), "")
+
+        # Breached (weekly 4% remaining) -> triggers ONCE, prints 1 line, exits immediately with code 2.
         f.write_text(
             json.dumps(
                 {
@@ -386,19 +409,19 @@ class EndToEndHookAndCLITests(unittest.TestCase):
             + "\n",
             encoding="utf-8",
         )
+        r_first = self._run_py(watch, ["--workspace", str(self.ws_dir), "--sessions-dir", str(self.codex_dir)])
+        self.assertEqual(r_first.returncode, 2)
+        self.assertEqual(len(r_first.stdout.strip().splitlines()), 1)
+        self.assertIn("PAUSE TRIGGERED", r_first.stdout)
 
-        r_ck = self._run_py(cli, ["check", "--agent", "codex", "--workspace", str(self.ws_dir), "--json"])
-        self.assertEqual(r_ck.returncode, 2)
-        ck_data = json.loads(r_ck.stdout)
-        self.assertTrue(ck_data["triggered"])
-
-        r_w = self._run_py(
-            watch,
-            ["--once", "--workspace", str(self.ws_dir), "--sessions-dir", str(self.codex_dir)],
+        # Second invocation in same breach window -> silent (zero duplicate output / zero duplicate file).
+        r_second = self._run_py(watch, ["--once", "--workspace", str(self.ws_dir), "--sessions-dir", str(self.codex_dir)])
+        self.assertEqual(r_second.returncode, 2)
+        self.assertEqual(r_second.stdout.strip(), "")
+        self.assertEqual(
+            len([p for p in self.ws_dir.glob("HANDOFF_QUOTA_*.md") if p.name != "HANDOFF_QUOTA_LATEST.md"]),
+            1,
         )
-        self.assertEqual(r_w.returncode, 2)
-        self.assertIn("PAUSE TRIGGERED", r_w.stdout)
-        self.assertTrue((self.ws_dir / "HANDOFF_QUOTA_LATEST.md").is_file())
 
     def test_plugin_json_and_hooks_json_validity(self):
         pjson = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
@@ -422,10 +445,9 @@ class EndToEndHookAndCLITests(unittest.TestCase):
         hjson = json.loads((REPO_ROOT / "hooks.json").read_text(encoding="utf-8"))
         guard = hjson["quota-handoff-guard"]
         self.assertIsInstance(guard["PreInvocation"], list)
-        self.assertIn("command", guard["PreInvocation"][0])
+        self.assertIn("--event PreInvocation", guard["PreInvocation"][0]["command"])
         self.assertIsInstance(guard["PreToolUse"], list)
-        self.assertIn("matcher", guard["PreToolUse"][0])
-        self.assertIsInstance(guard["PreToolUse"][0]["hooks"], list)
+        self.assertIn("--event PreToolUse", guard["PreToolUse"][0]["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

@@ -10,10 +10,10 @@
   - `5h 剩余 <= 10.0%`（含边界 `10%`）触发暂停
   - `每周剩余 < 5.0%`（严格小于 `5%`，`5.0%` 不触发）触发暂停
   - 过期重置窗口（`now >= resets_at`）自动按 `100%` 恢复处理
-- **真暂停而非仅提醒**：
-  - **Antigravity**：通过官方 `hooks.json` 的 `PreInvocation` 注入暂停指令与前端横幅，并通过 `PreToolUse` 拦截代码编辑与普通命令，仅放行完善 `HANDOFF*.md` 报告和 `quota_handoff.py` 控制命令。
-  - **Claude Code**：通过 `statusLine` 自动同步官方 `rate_limits`（5h / 7d），并在 `PreToolUse` 拦截越限改动。
-  - **OpenAI Codex**：零侵入读取 `~/.codex/sessions/**/*.jsonl` 中的 `rate_limits`（自动跳过 `primary/secondary` 为 `null` 的占位记录），配套 CLI 与 `codex_watch.py` 后台守护进程。
+- **仅触发一次，绝不持续占据窗口输出（默认 `pause_mode="once"`）**：
+  - **Antigravity**：越限时在当前轮次**仅触发一次**自动暂停，生成一份 `HANDOFF_QUOTA_*.md` 并弹出一次简洁横幅，期间仅拦截本轮新增业务改动（放行完善交接报告）；交接结束后不会在对话窗口持续刷屏或反复弹窗，直至下一个重置周期再次越限才会重新触发（如需强制死锁至重置，可切换 `--pause-mode strict`）。
+  - **OpenAI Codex**：零侵入读取 `~/.codex/sessions/**/*.jsonl` 中的 `rate_limits`（自动跳过 `primary/secondary` 为 `null` 的占位记录）；`codex_watch.py` 正常时**零输出静默守候**，越限时**仅打印一行提示、生成一次交接报告后立刻退出**，不持续刷屏占满终端。
+  - **Claude Code**：通过 `statusLine` 自动同步官方 `rate_limits`（5h / 7d），`PreToolUse` 默认同窗口仅触发一次暂停并生成交接报告。
 - **自动生成完整交接汇报表**：
   - 输出 `HANDOFF_QUOTA_<时间戳>.md` 与固定指针 `HANDOFF_QUOTA_LATEST.md`
   - 自动采集：触发原因、多 Agent 额度对比表、**推荐接力 Agent**、Git 分支 / `git status` / `git diff --stat` / 最近提交（非 Git 工作区采集最近修改文件）、对话轨迹摘录、以及可直接复制给下一位 Agent 的接力提示词。
@@ -82,21 +82,21 @@ Codex 本地会话日志自带实时 5h / 每周 `rate_limits`，可单次检查
 # 单次检查（超阈值返回退出码 2，并自动生成交接报告）
 python scripts/quota_handoff.py check --agent codex --workspace . --auto-handoff
 
-# 后台/分屏持续监听（每 15 秒轮询一次）
+# 静默守候（正常时不打印任何刷屏日志；越限时仅触发一次报告并自动退出）
 python scripts/codex_watch.py --workspace . --interval 15
 ```
 
-### 4. 手动生成交接报告或临时放行
+### 4. 手动生成交接报告或切换模式
 
 ```bash
 # 手动立即生成交接汇报表
 python scripts/quota_handoff.py handoff --agent antigravity --workspace . --note "当前任务说明"
 
-# 用户明确允许时，临时放行 30 分钟
-python scripts/quota_handoff.py resume --minutes 30
+# 自定义阈值或触发模式（默认 once：仅触发一次；可选 strict：持续拦截直至重置或 resume）
+python scripts/quota_handoff.py config --5h-threshold 10 --weekly-threshold 5 --pause-mode once
 
-# 自定义阈值或 Antigravity 监听的 Agent 列表
-python scripts/quota_handoff.py config --5h-threshold 10 --weekly-threshold 5
+# 严格模式下如需临时放行 30 分钟
+python scripts/quota_handoff.py resume --minutes 30
 ```
 
 ## 运行测试

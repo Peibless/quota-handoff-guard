@@ -156,6 +156,7 @@ def handle_pretool(payload: Dict[str, Any]) -> int:
 
     tool_name = str(payload.get("tool_name") or "").strip().lower()
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    pause_mode = str(cfg.get("pause_mode") or "once").lower()
 
     # Allow read-only inspection tools and edits to HANDOFF*.md or quota_handoff.py control CLI.
     if tool_name in ("read", "glob", "grep", "ls"):
@@ -164,6 +165,11 @@ def handle_pretool(payload: Dict[str, Any]) -> int:
     if tool_name in ("write", "edit", "multiedit"):
         fpath = str(tool_input.get("file_path") or tool_input.get("path") or "")
         if fpath and "handoff" in Path(fpath).name.lower():
+            # Once the agent edits the handoff report in default "once" mode, mark handoff completed.
+            st = core.load_session_state(sid)
+            if st.get("last_fingerprint") == ev.fingerprint:
+                st["handoff_enriched"] = True
+                core.save_session_state(sid, st)
             print("{}")
             return 0
     if tool_name == "bash":
@@ -173,10 +179,19 @@ def handle_pretool(payload: Dict[str, Any]) -> int:
             return 0
 
     ws = str(payload.get("cwd") or os.getcwd())
-    report_path, _ = _ensure_claude_handoff(sid, ev, all_quotas, ws, cfg)
+    report_path, newly_generated = _ensure_claude_handoff(sid, ev, all_quotas, ws, cfg)
+    st = core.load_session_state(sid)
+
+    # In default "once" mode: emit the pause block strictly ONCE per breach window.
+    if pause_mode != "strict" and not newly_generated and st.get("notified_once"):
+        print("{}")
+        return 0
+
+    st["notified_once"] = True
+    core.save_session_state(sid, st)
     reason = (
         f"[QUOTA GUARD PAUSED] Claude quota breached ({'; '.join(ev.reasons)}). "
-        f"Auto-generated handoff report at {report_path.as_posix()}. "
+        f"One-time pause triggered; handoff report saved at {report_path.as_posix()}. "
         "Please pause new work, enrich Section 2 of the handoff report, and stop."
     )
     out = {
@@ -197,7 +212,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             payload = {}
