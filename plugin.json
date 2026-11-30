@@ -3,7 +3,9 @@
   "displayName": "Quota Handoff Guard",
   "version": "1.0.0",
   "description": "Monitors 5-hour and weekly agent quota limits; automatically pauses current work and generates a structured handoff report when 5h remaining <= 10% or weekly remaining < 5%.",
-  "author": "quota-handoff-guard",
+  "author": "Peibless",
+  "homepage": "https://github.com/Peibless/quota-handoff-guard",
+  "repository": "https://github.com/Peibless/quota-handoff-guard",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Check current 5h and weekly quota status across Antigravity, Codex, and Claude Code",

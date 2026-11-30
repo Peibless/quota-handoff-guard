@@ -24,8 +24,9 @@ try {
         exit 1
     }
 
-    $existingOrigin = (& git remote get-url origin 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $existingOrigin) {
+    $remotes = @(& git remote)
+    if ($remotes -contains "origin") {
+        $existingOrigin = (& git remote get-url origin)
         Write-Host "Remote 'origin' already set to $existingOrigin. Pushing..." -ForegroundColor Cyan
         & git push -u origin HEAD
         exit $LASTEXITCODE
